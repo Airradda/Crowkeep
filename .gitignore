@@ -1,0 +1,24 @@
+# Grayjay databases, history archives and SQLite sidecars
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.collecting.lock/
+
+# Subscription data, backups and pending changes
+subscriptions/
+subscriptions_removed
+Grayjay-subscriptions-backup-*/
+/backup/
+.grayjay-mgr/
+pending.json
+.pending-*
+
+# Local configuration
+.env
+.env.*
+!.env.example
+.direnv/
+/config.local.*

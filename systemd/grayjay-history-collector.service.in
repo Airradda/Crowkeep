@@ -1,0 +1,6 @@
+[Unit]
+Description=Append Grayjay history observations
+
+[Service]
+Type=oneshot
+ExecStart="@NUSHELL_PATH@" "@COLLECTOR_SCRIPT@" collect --archive "@ARCHIVE_PATH@" --source-name "@SOURCE_NAME@" @SOURCE_ARGUMENT@
