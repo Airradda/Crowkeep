@@ -41,13 +41,19 @@ assert ($bad.stderr =~ 'YouTube.*abc' and $bad.stderr =~ 'Apple Podcasts.*123')
 assert equal ($bad.stderr | lines | where {|s| $s =~ 'Apple Podcasts' } | length) 1
 let missing = (^$tool subscriptions unsubscribe Missing ...$common | complete)
 assert ($missing.exit_code != 0 and $missing.stderr =~ 'No subscription matches' and $missing.stderr !~ 'ambiguous')
+let preview = (^$tool subscriptions unsubscribe abc Missing Test 123 ...$common | complete)
+assert equal $preview.exit_code 0 $preview.stderr
+assert ($preview.stderr =~ 'Missing' and $preview.stderr =~ 'ambiguous')
+assert equal ($preview.stdout | lines | where {|line| $line =~ 'Unsubscribe Test'} | length) 2
 ^$tool subscriptions deduplicate ...$common
 assert equal (ls $dir | length) 3
 ^$tool subscriptions deduplicate ...$common --apply
 assert equal (ls $dir | length) 2
 assert equal (open --raw $map) $orig
 ^$tool subscriptions deduplicate ...$common --apply
-^$tool subscriptions unsubscribe '123' ...$common --apply
+let applied = (^$tool subscriptions unsubscribe Missing Test '123' ...$common --apply | complete)
+assert equal $applied.exit_code 0 $applied.stderr
+assert ($applied.stderr =~ 'Missing' and $applied.stderr =~ 'ambiguous')
 assert equal (ls $dir | length) 1
 assert equal (open --raw (ls $dir | first | get name) | from json | get Channel) $other
 for invalid in ['ABC' 'https://www.youtube.com/channel/ABC' 'Tes'] {
@@ -90,7 +96,12 @@ let newfile = ($dir | path join (random uuid))
 ^$tool queue list ...$common
 ^$tool queue cancel Test ...$common
 assert not ($pending | path exists)
-^$tool subscriptions unsubscribe 'sECOND CHANNEL' ...$common --apply
+let queued = (^$tool subscriptions unsubscribe 'sECOND CHANNEL' Missing ...$common --apply | complete)
+assert equal $queued.exit_code 0 $queued.stderr
+assert ($queued.stderr =~ 'Missing')
+let before = (open --raw $pending)
+assert ((^$tool subscriptions unsubscribe Missing ...$common --apply | complete).exit_code != 0)
+assert equal (open --raw $pending) $before
 assert equal (open $pending | first | get name) 'Second channel'
 ^$tool queue clear ...$common
 assert not ($pending | path exists)

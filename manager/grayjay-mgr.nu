@@ -113,22 +113,22 @@ def commit-plan [root: path, before: list, files: list, original: string, update
 
 # One entry per identity. Remember URLs even if a later sync removes the local record.
 def requests [targets: list, catalog: list] {
-    $targets | uniq | each {|query|
+    let resolved = ($targets | uniq | each {|query|
         let name = ($query | str lowercase)
         let matches = ($catalog | where {|x|
             $x.id == $query or $x.url == $query or ($x.name | str lowercase) == $name
         } | uniq-by key)
         if ($matches | is-empty) {
-            print --stderr $'No subscription matches "($query)". Check the full name, ID or primary URL. For a removed channel, use --previous <export-directory>.'
-            exit 1
+            print --stderr $'Warning: No subscription matches "($query)". Skipping it. Check the full name, ID or primary URL. For a removed channel, use --previous <export-directory>.'
+            return null
         }
         if ($matches | length) > 1 {
-            print --stderr $'The name or ID "($query)" is ambiguous. Use a channel ID or primary URL.'
+            print --stderr $'Warning: The name or ID "($query)" is ambiguous. Skipping it. Use a channel ID or primary URL.'
             for hit in $matches {
                 print --stderr $'  ($hit.platform)  ($hit.name)  ($hit.id)'
                 print --stderr $'    ($hit.url)'
             }
-            exit 1
+            return null
         }
         let rows = ($catalog | where key == $matches.0.key)
         let urls = (aliases $rows)
@@ -138,7 +138,9 @@ def requests [targets: list, catalog: list] {
         let plugins = ($rows | get plugin | compact | uniq)
         check (($plugins | length) <= 1) $'Conflicting plugins for ($query)'
         $rows.0 | select key name id platform | merge {action: unsubscribe, urls: $urls, plugins: $plugins}
-    }
+    })
+    if ($resolved | is-empty) { exit 1 }
+    $resolved
 }
 
 def combine [items: list] {
@@ -331,7 +333,7 @@ def "main subscriptions deduplicate" [
 # Remove all copies of each target and record its removal for sync.
 #
 # Names ignore case. Quote names with spaces. IDs and URLs must match exactly.
-# Use a stable ID when several channels share a name.
+# Missing or ambiguous targets are skipped with a warning. If none resolve, the command fails.
 # Android exports must be extracted folders containing cache_channels and stores/Subscriptions.
 @example "Preview two unsubscribes" { grayjay-mgr subscriptions unsubscribe "Channel A" "Channel B" }
 @example "Apply now or add to the persistent queue" { grayjay-mgr subscriptions unsubscribe "Channel A" --apply }

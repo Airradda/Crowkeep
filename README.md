@@ -40,6 +40,11 @@ Deduplication and unsubscribing start as previews. Add `--apply` to make
 changes immediately if Desktop is closed or queue them while it is open.
 Use `grayjay-mgr queue cancel "Channel A"` to cancel a pending unsubscribe.
 
+When you unsubscribe from several channels, Crowkeep warns about each missing
+or ambiguous target and continues with the exact matches. Retry skipped names
+with a channel ID or primary URL. If no target resolves, the command exits
+with an error and leaves pending requests untouched.
+
 ### Back up Grayjay Desktop
 
 Preview the selection while Desktop is running. Close Desktop before making
