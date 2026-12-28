@@ -14,6 +14,9 @@ grayjay-????????-??????-*/
 
 # Subscription data, backups and pending changes
 subscriptions/
+subscriptions.json
+*.subscriptions.json
+.crowkeep-export-*
 subscriptions_removed
 Grayjay-subscriptions-backup-*/
 /backup/

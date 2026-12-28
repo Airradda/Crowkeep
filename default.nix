@@ -8,6 +8,7 @@
   util-linux,
   flatpak,
   sqlite,
+  python3,
 }:
 let
   mkTool =
@@ -57,12 +58,14 @@ in
     script = ./manager/grayjay-mgr.nu;
     description = "Manage Grayjay Desktop subscriptions and browse archived history";
     runtimeInputs = [
+      python3
       flatpak
       procps
       util-linux
       sqlite
     ];
     extraInstall = ''
+      install -Dm644 ${./manager/pause.py} "$out/libexec/pause.py"
       install -Dm644 ${./manager/grayjay-paths.nu} "$out/libexec/grayjay-paths.nu"
       install -Dm644 ${./manager/grayjay-paths.nu} "$out/share/nushell/vendor/autoload/grayjay-paths.nu"
       install -Dm644 ${./manager/grayjay-mgr-completions.nu} \
@@ -72,6 +75,7 @@ in
       export GRAYJAY_MGR="$out/bin/grayjay-mgr"
       export COLUMNS=120
       export PATH="${lib.makeBinPath [ util-linux ]}:$PATH"
+      PYTHONPATH="$out/libexec" ${lib.getExe python3} ${./manager/test-pause.py}
       ${lib.getExe nushell} -n ${./manager/test.nu}
       cp ${./manager/grayjay-paths.nu} grayjay-paths.nu
       cp ${./manager/test-completions.nu} test-completions.nu

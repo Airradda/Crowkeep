@@ -66,6 +66,36 @@ assert equal ($updated | get $url) ($updated | get $slug)
 assert equal (glob ($temp | path join 'Grayjay-subscriptions-backup-*/moved/*') | length) 2
 print 'Passed'
 
+let sandbox = (mktemp -d -p $temp)
+let diffroot = ($sandbox | path join diffroot)
+cp -r $root $diffroot
+let snapshot = ($temp | path join snapshot Grayjay subscriptions)
+mkdir $snapshot
+{Channel: $normal} | to json | save ($snapshot | path join (random uuid))
+let diff = [subscriptions diff ($temp | path join snapshot) --data $diffroot]
+let changes = (^$tool ...$diff | lines)
+let portable = ($sandbox | path join subscriptions.json)
+^$tool subscriptions export $portable --data ($snapshot | path dirname)
+assert ((^$tool subscriptions export $portable --data $diffroot | complete).exit_code != 0)
+let portable_diff = [subscriptions diff $portable --data $diffroot]
+assert equal (^$tool ...$portable_diff | lines) $changes
+assert equal ($changes | length) 2
+let restore = ($changes.0 | split row ' ' | first)
+let remove = ($changes.1 | split row ' ' | first)
+assert ($restore =~ '^restore-' and $remove =~ '^remove-')
+assert ((^$tool ...$diff --apply | complete).exit_code != 0)
+assert ((^$tool ...$diff $restore invalid --apply | complete).exit_code != 0)
+assert equal (ls ($diffroot | path join subscriptions) | length) 1
+^$tool ...$portable_diff $restore --apply
+assert equal (ls ($diffroot | path join subscriptions) | length) 2
+assert equal (open --raw ($diffroot | path join subscriptions_removed) | from json) {existing: 123}
+assert ((^$tool ...$diff $restore --apply | complete).exit_code != 0)
+^$tool ...$diff $remove --apply
+assert equal (ls ($diffroot | path join subscriptions) | length) 1
+assert ((^$tool ...$diff) =~ 'No subscription changes')
+let cleanup = (glob ($sandbox | path join 'Grayjay-subscriptions-backup-*/moved/*') | where {|f| (open --raw $f | from json).Channel.ID.Value == 'abc' } | first | path dirname | path dirname)
+let partial = (^$tool subscriptions diff $cleanup --data $diffroot)
+assert ($partial =~ 'restore-' and $partial !~ 'remove-')
 # Exercise both process detectors and changes written by Desktop during shutdown.
 $env.GRAYJAY_TEST = $temp
 let state = ($temp | path join state)
@@ -99,6 +129,8 @@ assert not ($pending | path exists)
 let queued = (^$tool subscriptions unsubscribe 'sECOND CHANNEL' Missing ...$common --apply | complete)
 assert equal $queued.exit_code 0 $queued.stderr
 assert ($queued.stderr =~ 'Missing')
+assert equal $queued.stdout ($queued.stdout | ansi strip)
+assert equal $queued.stderr ($queued.stderr | ansi strip)
 let before = (open --raw $pending)
 assert ((^$tool subscriptions unsubscribe Missing ...$common --apply | complete).exit_code != 0)
 assert equal (open --raw $pending) $before
@@ -256,6 +288,9 @@ assert ($service =~ 'UMask=0077')
 
 let standard = ($temp | path join standard)
 ^$tool backup --data $source --output $standard
+let sandbox = (mktemp -d -p $temp)
+let diffroot = ($sandbox | path join diffroot)
+cp -r $root $diffroot
 let snapshot = (ls $standard | first | get name)
 assert equal (open ($snapshot | path join Grayjay database.db) | query db 'select name from history' | get 0.name) video
 assert not ($snapshot | path join grayjay-history.sqlite | path exists)

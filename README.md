@@ -45,6 +45,63 @@ or ambiguous target and continues with the exact matches. Retry skipped names
 with a channel ID or primary URL. If no target resolves, the command exits
 with an error and leaves pending requests untouched.
 
+### Compare and restore subscriptions
+
+To move subscriptions between machines, export one file on the source machine.
+
+```nu
+grayjay-mgr subscriptions export subscriptions.json
+```
+
+If Grayjay is running, use `grayjay-mgr subscriptions export --pause subscriptions.json`
+to freeze your user's Grayjay processes during the export. Playback and sync
+pause too. Crowkeep resumes them on completion or failure, with a 30-second
+export timeout and a separate 35-second watchdog. A pause can catch a write
+in progress. If validation fails, close Desktop and retry. This option is
+only for the live profile.
+
+Copy that file to the destination machine. Preview the differences, then
+open the checklist to select changes.
+
+```nu
+grayjay-mgr subscriptions diff subscriptions.json
+grayjay-mgr subscriptions diff subscriptions.json --apply
+```
+
+The unencrypted file contains active subscription records, including channel
+settings and playback counters. Keep it private. Export refuses to overwrite
+an existing file. To export from a full backup, add `--data ~/Backups/grayjay-daily-2026-12-20/Grayjay`
+with the path to the saved profile.
+
+Run `subscriptions diff` with a full backup or its `Grayjay/subscriptions`
+directory. A `restore-` code adds a missing channel. A `remove-` code
+unsubscribes a channel found only in the current profile. For a
+`Grayjay-subscriptions-backup-*` cleanup backup, pass the backup root.
+These partial backups offer restores only.
+
+```nu
+let backup = ~/Backups/grayjay-daily-2026-12-20
+grayjay-mgr subscriptions diff $backup
+grayjay-mgr subscriptions diff $backup --apply
+```
+
+With `--apply` and no codes, use ↑/↓ to move and Space to toggle individual
+channels. `+ Restore` adds a subscription and `- Remove` unsubscribes it.
+Press Enter to review your selection, then type `y` to confirm. Esc cancels.
+
+For scripts, pass codes from the preview instead of opening the checklist.
+
+```nu
+grayjay-mgr subscriptions diff $backup restore-123456789abc remove-abcdef123456
+grayjay-mgr subscriptions diff $backup restore-123456789abc remove-abcdef123456 --apply
+```
+
+Close Desktop and resolve pending requests before applying. Unknown or stale
+codes stop the whole selection. Crowkeep backs up removals and the previous
+removal timestamps, and clears matching removal timestamps for restored
+channels. The comparison uses channel identity and leaves settings and
+playback data for already subscribed channels alone.
+
 ### Back up Grayjay Desktop
 
 Preview the selection while Desktop is running. Close Desktop before making

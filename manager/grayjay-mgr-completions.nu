@@ -64,6 +64,8 @@ export extern grayjay-mgr []
 export extern "grayjay-mgr help" [...command: string]
 # Inspect subscriptions or queue changes.
 export extern "grayjay-mgr subscriptions" []
+export extern "grayjay-mgr subscriptions export" [output: path, --pause, --data: path]
+export extern "grayjay-mgr subscriptions diff" [backup: path, ...codes: string, --apply, --data: path]
 # List duplicate channels.
 export extern "grayjay-mgr subscriptions duplicates" [--data: directory]
 # Keep one copy of each channel.

@@ -5,6 +5,12 @@ def check [ok: bool, message: string] {
     if not $ok { error make {msg: $message} }
 }
 
+def keyword [label: string, color: string, --stderr] {
+    let tty = if $stderr { is-terminal --stderr } else { is-terminal --stdout }
+    if not $tty or ($env.NO_COLOR? | is-not-empty) or $env.TERM? == 'dumb' { return $label }
+    $"(ansi $color)($label)(ansi reset)"
+}
+
 def desktop-running [] {
     let apps = (^flatpak ps --columns=application | complete)
     let proc = (^pgrep -ix Grayjay | complete)
@@ -30,16 +36,19 @@ def identity [platform: string, value: string, plugin: any, url: string] {
 def scan [dir: path] {
     ls -a $dir | sort-by name | each {|f|
         check ($f.type == 'file' and ($f.name | path basename) =~ '^[a-f0-9-]{36}$') $'Unexpected entry ($f.name)'
-        let raw = (open --raw $f.name)
-        let s = ($raw | from json)
-        let c = $s.Channel
-        let key = (identity $c.ID.Platform $c.ID.Value $c.ID.PluginID? $c.Url)
-        {
-            key: $key, name: $c.Name, id: $c.ID.Value, platform: $c.ID.Platform, plugin: $c.ID.PluginID?
-            url: $c.Url, aliases: ($c.UrlAlternatives? | default []), file: ($f.name | path basename)
-            modified: $f.modified, hash: ($raw | hash sha256)
-            prefs: ($s | select DoNotifications? DoFetchLive? DoFetchStreams? DoFetchVideos? DoFetchPosts? PlaybackSeconds? PlaybackViews?)
-        }
+        subscription-row (open --raw $f.name) ($f.name | path basename) $f.modified
+    }
+}
+
+def subscription-row [raw: string, file: string, modified: any] {
+    let s = ($raw | from json)
+    let c = $s.Channel
+    let key = (identity $c.ID.Platform $c.ID.Value $c.ID.PluginID? $c.Url)
+    {
+        key: $key, name: $c.Name, id: $c.ID.Value, platform: $c.ID.Platform, plugin: $c.ID.PluginID?
+        url: $c.Url, aliases: ($c.UrlAlternatives? | default []), file: $file
+        modified: $modified, hash: ($raw | hash sha256)
+        prefs: ($s | select DoNotifications? DoFetchLive? DoFetchStreams? DoFetchVideos? DoFetchPosts? PlaybackSeconds? PlaybackViews?)
     }
 }
 
@@ -74,7 +83,7 @@ def aliases [rows: list] {
     $primary | uniq
 }
 
-def commit-plan [root: path, before: list, files: list, original: string, updated: record] {
+def commit-plan [root: path, before: list, files: list, original: string, updated: record, additions: list] {
     let dir = ($root | path join subscriptions)
     let map = ($root | path join subscriptions_removed)
     closed
@@ -86,11 +95,19 @@ def commit-plan [root: path, before: list, files: list, original: string, update
     let staged = ($backup | path join updated)
     $updated | to json -r | save --raw $staged
     check ((open --raw $staged | from json) == $updated) 'Failed to verify staged removal map'
-    let expected = ($before | where {|x| $x.file not-in $files })
-    {moved: $files, original: ($before | select file hash), updated: (open --raw $staged | hash sha256)} | to json | save --raw ($backup | path join manifest.json)
+    let incoming = ($backup | path join incoming)
+    mkdir $incoming
+    for row in $additions {
+        let raw = if $row.raw? != null { $row.raw } else { open --raw $row.source }
+        check (($raw | hash sha256) == $row.hash) 'Backup changed during planning'
+        $raw | save --raw ($incoming | path join $row.file)
+    }
+    let expected = ($before | where {|x| $x.file not-in $files } | append (scan $incoming) | sort-by file)
+    {moved: $files, added: ($additions | each {|r| $r.file }), original: ($before | select file hash), updated: (open --raw $staged | hash sha256)} | to json | save --raw ($backup | path join manifest.json)
     check ((scan $dir) == $before and (open --raw $map) == $original) 'Subscriptions changed during planning'
     closed
     try {
+        for row in $additions { mv -n ($incoming | path join $row.file) ($dir | path join $row.file) }
         for f in $files { mv -n ($dir | path join $f) ($moved | path join $f) }
         check ((scan $dir) == $expected) 'Unexpected change in active files'
         for row in ($before | where {|x| $x.file in $files }) {
@@ -101,6 +118,12 @@ def commit-plan [root: path, before: list, files: list, original: string, update
         if ($original | from json) != $updated { mv -f $staged $map }
     } catch {|err|
         closed
+        for row in $additions {
+            let dest = ($dir | path join $row.file)
+            if ($dest | path exists) and not (($incoming | path join $row.file) | path exists) and (open --raw $dest | hash sha256) == $row.hash {
+                mv -n $dest ($incoming | path join $row.file)
+            }
+        }
         for f in $files {
             let src = ($moved | path join $f)
             if ($src | path exists) { mv -n $src ($dir | path join $f) }
@@ -108,7 +131,7 @@ def commit-plan [root: path, before: list, files: list, original: string, update
         error make {msg: $err.msg}
     }
     check ((open --raw $map | from json) == $updated) 'Verify the removal map against the backup'
-    print $'Verified ($expected | length) active records and ($updated | columns | length) removal timestamps.'
+    print $'(keyword Verified green_bold) ($expected | length) active records and ($updated | columns | length) removal timestamps.'
 }
 
 # One entry per identity. Remember URLs even if a later sync removes the local record.
@@ -119,11 +142,11 @@ def requests [targets: list, catalog: list] {
             $x.id == $query or $x.url == $query or ($x.name | str lowercase) == $name
         } | uniq-by key)
         if ($matches | is-empty) {
-            print --stderr $'Warning: No subscription matches "($query)". Skipping it. Check the full name, ID or primary URL. For a removed channel, use --previous <export-directory>.'
+            print --stderr $'(keyword "Warning:" yellow_bold --stderr) No subscription matches "($query)". Skipping it. Check the full name, ID or primary URL. For a removed channel, use --previous <export-directory>.'
             return null
         }
         if ($matches | length) > 1 {
-            print --stderr $'Warning: The name or ID "($query)" is ambiguous. Skipping it. Use a channel ID or primary URL.'
+            print --stderr $'(keyword "Warning:" yellow_bold --stderr) The name or ID "($query)" is ambiguous. Skipping it. Use a channel ID or primary URL.'
             for hit in $matches {
                 print --stderr $'  ($hit.platform)  ($hit.name)  ($hit.id)'
                 print --stderr $'    ($hit.url)'
@@ -170,7 +193,7 @@ def save-queue [path: path, items: list] {
     mv -f $tmp $path
 }
 
-def batch [root: path, active: list, items: list, apply: bool] {
+def batch [root: path, active: list, items: list, apply: bool, additions: list = []] {
     let original = (open --raw ($root | path join subscriptions_removed))
     let saved = ($original | from json)
     mut updated = $saved
@@ -181,7 +204,7 @@ def batch [root: path, active: list, items: list, apply: bool] {
         let plugins = ($item.plugins | append ($rows | each {|r| $r.plugin }) | compact | uniq)
         check (($plugins | length) <= 1) $'Conflicting plugins for ($item.name)'
         let fresh = if ($rows | is-empty) { [] } else { aliases $rows }
-        print $'Unsubscribe ($item.name) [($item.platform) ($item.id)], move ($rows | length) files'
+        print $'(keyword Unsubscribe yellow_bold) ($item.name) [($item.platform) ($item.id)], move ($rows | length) files'
         for u in ($item.urls | append $fresh | uniq) {
             check ($active | where {|x| $x.url == $u and $x.key != $item.key } | is-empty) $'URL shared by different channels: ($u)'
             print $'  ($u)'
@@ -195,14 +218,23 @@ def batch [root: path, active: list, items: list, apply: bool] {
             check (($g | get plugin | compact | uniq | length) <= 1) $'Conflicting plugins for ($g.0.name)'
             check (($g | get prefs | uniq | length) == 1) $'Playback or settings differ for ($g.0.name). Review before merging.'
             let ranked = ($g | each {|x| $x | insert richness ($x.aliases | length) } | sort-by -r richness modified)
-            print $'Keep ($ranked.0.name) [($ranked.0.id)] ($ranked.0.file), move (($g | length) - 1) extras'
+            print $'(keyword Keep cyan_bold) ($ranked.0.name) [($ranked.0.id)] ($ranked.0.file), move (($g | length) - 1) extras'
             $files = ($files | append ($ranked | skip 1 | get file))
         }
     }
+    for row in $additions {
+        for url in $row.urls {
+            check ($active | append $additions | where {|r| $r.key != $row.key and $url in (aliases [$r]) } | is-empty) $'Shared subscription URL: ($url)'
+        }
+    }
     print $'($files | length) files to move, (($updated | columns | length) - ($saved | columns | length)) new removal keys'
-    if not $apply { print 'Preview only. Add --apply to commit.'; return }
-    if ($files | is-empty) and $updated == $saved { return }
-    commit-plan $root $active $files $original $updated
+    let clear = ($additions | each {|r| $r.urls } | flatten)
+    if ($clear | is-not-empty) and ($updated | is-not-empty) {
+        $updated = ($updated | transpose url stamp | where {|x| $x.url not-in $clear } | reduce -f {} {|x, acc| $acc | insert $x.url $x.stamp })
+    }
+    if not $apply { print $'(keyword "Preview only." cyan_bold) Add --apply to commit.'; return }
+    if ($files | is-empty) and ($additions | is-empty) and $updated == $saved { return }
+    commit-plan $root $active $files $original $updated $additions
 }
 
 def dispatch [section: string, action: string, data: any, targets: list = [], apply: bool = false, dry_run: bool = false, export: any = null, previous: any = null] {
@@ -258,7 +290,7 @@ def dispatch [section: string, action: string, data: any, targets: list = [], ap
             $keep = ($waiting | where {|x| $x.key not-in $keys })
         }
         save-queue $pending $keep
-        print $'Cancelled (($waiting | length) - ($keep | length)). ($keep | length) pending.'
+        print $'(keyword Cancelled yellow_bold) (($waiting | length) - ($keep | length)). ($keep | length) (keyword pending cyan_bold).'
         return
     }
     if $action == 'run' and ($waiting | is-empty) {
@@ -281,7 +313,7 @@ def dispatch [section: string, action: string, data: any, targets: list = [], ap
     if (desktop-running) {
         if $action == 'run' { print 'Desktop is still running. Queue retained.'; return }
         save-queue $pending ($items | upsert root $root)
-        print $'Queued ($incoming | get name | str join ", "). ($items | length) pending.'
+        print $'(keyword Queued green_bold) ($incoming | get name | str join ", "). ($items | length) (keyword pending cyan_bold).'
         if $root != $live { print 'Alternate data requires a separate queue watch command.' }
         return
     }
@@ -347,6 +379,136 @@ def "main subscriptions unsubscribe" [
     --previous: path # Look up channels missing from the newer export
     --data: path # Alternate data directory with a separate queue
 ] { dispatch subscriptions unsubscribe $data ([$target] | append $others) $apply $dry_run $export $previous }
+
+# Write a private, portable snapshot of active subscriptions.
+def "main subscriptions export" [
+    output: path # New file to transfer to another machine
+    --pause # Temporarily suspend Grayjay while exporting the live profile
+    --data: path # Desktop profile or a full backup's Grayjay directory
+] {
+    let root = ($data | default (grayjay-live) | path expand --strict)
+    if $pause {
+        check ($root == (grayjay-live | path expand --strict)) 'Pause is only available for the live profile'
+        let helper = ($env.CURRENT_FILE | path dirname | path join pause.py)
+        exec flock -F $root python3 -I $helper $env.CURRENT_FILE subscriptions export --data $root -- $output
+    }
+    let dir = ($root | path join subscriptions)
+    let before = (scan $dir)
+    # Preserve the original JSON bytes and newest-first order for duplicate records.
+    let records = ($before | sort-by -r modified | each {|row|
+        let raw = (open --raw ($dir | path join $row.file))
+        check (($raw | hash sha256) == $row.hash) 'Subscriptions changed during export. Retry.'
+        $raw
+    })
+    check ((scan $dir) == $before) 'Subscriptions changed during export. Retry.'
+    let tmp = (mktemp -p ($output | path dirname | path expand) '.crowkeep-export-XXXXXXXX')
+    try {
+        {format: 'crowkeep-subscriptions-v1', records: $records} | to json -r | save -f --raw $tmp
+        ^ln -T -- $tmp $output
+    } catch {|err|
+        rm -- $tmp
+        error make {msg: $err.msg}
+    }
+    rm -- $tmp
+    print $'Exported ($records | length) subscription records to ($output)'
+}
+
+def read-snapshot [source: path] {
+    let snapshot = (open --raw $source | from json)
+    check ($snapshot.format? == 'crowkeep-subscriptions-v1' and ($snapshot.records? | describe) =~ '^list') 'Expected a Crowkeep subscriptions export'
+    $snapshot.records | enumerate | each {|entry|
+        let row = (subscription-row $entry.item '' (0 - $entry.index))
+        $row | insert raw $entry.item
+    }
+}
+
+# Compare subscription membership with a Desktop snapshot or cleanup backup.
+# Use --apply to select changes interactively, or supply codes for scripted use.
+def "main subscriptions diff" [
+    backup: path # Subscriptions export, full backup, Desktop profile, subscriptions folder or cleanup backup
+    ...codes: string # Change codes from the preview
+    --apply # Open a checklist or commit the supplied change codes
+    --data: path # Alternate Desktop profile
+] {
+    let live = (grayjay-live)
+    let root = ($data | default $live | path expand --strict)
+    let base = ($backup | path expand --strict)
+    let interactive = $apply and ($codes | is-empty)
+    if $interactive {
+        check ((is-terminal --stdin) and (is-terminal --stdout)) 'Specify change codes from the preview or run --apply in a terminal'
+    } else if $apply {
+        if $env.GRAYJAY_MGR_LOCK? != $root {
+            $env.GRAYJAY_MGR_LOCK = $root
+            exec flock '-F' $root $env.CURRENT_FILE subscriptions diff --apply --data $root -- $base ...$codes
+        }
+        closed
+        check (load-queue (grayjay-pending $root $live) | is-empty) 'Resolve pending changes first'
+    }
+    let portable = (($base | path type) == "file")
+    let partial = not $portable and (($base | path join moved) | path type) == 'dir'
+    let source = if $portable { $base } else if $partial {
+        $base | path join moved
+    } else if ($base | path basename) == 'subscriptions' {
+        $base
+    } else if (($base | path join Grayjay subscriptions) | path type) == 'dir' {
+        $base | path join Grayjay subscriptions
+    } else { $base | path join subscriptions }
+    let active = (scan ($root | path join subscriptions))
+    check ($portable or ($source | path type) == "dir") "Expected a subscriptions export or backup directory"
+    let saved = if $portable { read-snapshot $source } else { scan $source }
+    let changes = ([{action: restore, rows: $saved, other: $active} {action: remove, rows: $active, other: $saved}] | each {|side|
+        if $partial and $side.action == 'remove' { return [] }
+        $side.rows | group-by key | values | each {|rows|
+            let row = $rows.0
+            let matches = ($side.other | where key == $row.key)
+            check (($rows | append $matches | get plugin | compact | uniq | length) <= 1) $'Conflicting plugins for ($row.name)'
+            if ($matches | is-empty) {
+                let code = ($side.action + '-' + ($rows | get hash | sort | to json -r | hash sha256 | str substring 0..<12))
+                {code: $code, action: $side.action, rows: $rows}
+            }
+        }
+    } | flatten)
+    if $interactive and ($changes | is-not-empty) {
+        let options = ($changes | each {|change|
+            let row = $change.rows.0
+            let action = if $change.action == 'restore' { '+ Restore' } else { '- Remove' }
+            let label = ($'($action)  ($row.name)  [($row.platform) ($row.id) ($row.plugin)]' | ansi strip | str replace -ar '[[:cntrl:]]' ' ')
+            {code: $change.code, label: $label}
+        })
+        let selected = ($options | input list --multi --display label 'Subscriptions  ↑↓ Move   Space Toggle   Enter Review   Esc Cancel')
+        if ($selected | is-empty) { print 'No changes applied.'; return }
+        for item in $selected { print $item.label }
+        if (input 'Apply these changes? [y/N] ' | str trim | str lowercase) not-in [y yes] {
+            print 'No changes applied.'
+            return
+        }
+        # Recompute the diff under the writer lock after the user has confirmed.
+        exec $env.CURRENT_FILE subscriptions diff --apply --data $root -- $base ...($selected | get code)
+    }
+    for code in $codes {
+        check (($changes | where code == $code | length) == 1) $'Unknown or stale change: ($code). Preview again.'
+    }
+    mut additions = []
+    mut removals = []
+    for change in $changes {
+        if ($codes | is-not-empty) and $change.code not-in $codes { continue }
+        let rows = $change.rows
+        let row = $rows.0
+        let restore = $change.action == 'restore'
+        let color = if $restore { 'green_bold' } else { 'yellow_bold' }
+        print $'(keyword $change.code $color)  ($row.name) [($row.platform) ($row.id) ($row.plugin)]'
+        if not $apply { continue }
+        if $restore {
+            check (($rows | get prefs | uniq | length) == 1) $'Conflicting backup settings for ($row.name)'
+            let best = ($rows | sort-by -r modified | first)
+            $additions = ($additions | append ($best | insert source ($source | path join $best.file) | update file (random uuid) | insert urls (aliases $rows)))
+        } else {
+            $removals = ($removals | append {action: unsubscribe, key: $row.key, name: $row.name, platform: $row.platform, id: $row.id, plugins: [], urls: []})
+        }
+    }
+    if ($changes | is-empty) { print 'No subscription changes.'; return }
+    if $apply { batch $root $active $removals true $additions }
+}
 
 # Inspect or cancel pending changes.
 #
